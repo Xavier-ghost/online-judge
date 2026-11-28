@@ -1,0 +1,139 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: oj-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-oj_root_password}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-oj_platform}
+      MYSQL_USER: ${MYSQL_USER:-oj_platform}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-oj_platform_password}
+      TZ: ${TZ:-Asia/Shanghai}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+08:00
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u${MYSQL_USER:-oj_platform} -p${MYSQL_PASSWORD:-oj_platform_password} --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: oj-redis
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"
+        fi
+        exec redis-server --appendonly yes
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: ./backend/oj-backend
+    container_name: oj-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      SERVER_PORT: ${BACKEND_PORT:-8080}
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-docker}
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-oj_platform}?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-oj_platform}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:-oj_platform_password}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      JWT_SECRET: ${JWT_SECRET:-please-change-this-secret-to-a-long-random-string}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-Admin123456}
+      BOOTSTRAP_ADMIN_REAL_NAME: ${BOOTSTRAP_ADMIN_REAL_NAME:-Competitive Admin}
+      BACKEND_ALLOWED_ORIGINS: ${BACKEND_ALLOWED_ORIGINS:-http://localhost,http://127.0.0.1,http://frontend}
+      BACKEND_STORAGE_DIR: ${BACKEND_STORAGE_DIR:-/data}
+    volumes:
+      - backend_storage:/data
+    expose:
+      - "8080"
+
+  judge:
+    build:
+      context: ./judge/oj-judge-go
+    container_name: oj-judge
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_USER: ${MYSQL_USER:-oj_platform}
+      DB_PASSWORD: ${MYSQL_PASSWORD:-oj_platform_password}
+      DB_NAME: ${MYSQL_DATABASE:-oj_platform}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      JUDGE_POLL_INTERVAL_MS: ${JUDGE_POLL_INTERVAL_MS:-800}
+      JUDGE_LEASE_SECONDS: ${JUDGE_LEASE_SECONDS:-120}
+      JUDGE_CPP_IMAGE: ${JUDGE_CPP_IMAGE:-oj-sandbox-cpp:latest}
+      JUDGE_JAVA_IMAGE: ${JUDGE_JAVA_IMAGE:-oj-sandbox-java:latest}
+      JUDGE_PYTHON_IMAGE: ${JUDGE_PYTHON_IMAGE:-oj-sandbox-python:latest}
+      JUDGE_MAX_OUTPUT_BYTES: ${JUDGE_MAX_OUTPUT_BYTES:-262144}
+      JUDGE_TMP_DIR: ${JUDGE_TMP_DIR:-/tmp/oj}
+      JUDGE_SANDBOX_ROOT: /app/sandboxes
+      JUDGE_VOLUME_FROM: oj-judge
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - judge_tmp:/tmp/oj
+
+  frontend:
+    build:
+      context: ./frontend/oj-web
+    container_name: oj-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+    expose:
+      - "80"
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: oj-gateway
+    restart: unless-stopped
+    depends_on:
+      frontend:
+        condition: service_started
+      backend:
+        condition: service_started
+    ports:
+      - "80:80"
+    volumes:
+      - ./deploy/nginx/gateway.conf:/etc/nginx/conf.d/default.conf:ro
+
+volumes:
+  mysql_data:
+  redis_data:
+  backend_storage:
+  judge_tmp:
+
